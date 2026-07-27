@@ -97,7 +97,11 @@ public final class ConfigStore {
         let url = URL(fileURLWithPath: path)
             .appendingPathComponent(Self.workspaceConfigFileName)
         let data = try Data(contentsOf: url)
-        return try decoder.decode(WorkspaceConfig.self, from: data)
+        // A dedicated decoder per call: entries without an `id` derive one from the workspace path,
+        // which the shared decoder cannot carry without leaking state between workspaces.
+        let workspaceDecoder = JSONDecoder()
+        workspaceDecoder.userInfo[.workspacePath] = path
+        return try workspaceDecoder.decode(WorkspaceConfig.self, from: data)
     }
 
     public func saveWorkspaceConfig(_ config: WorkspaceConfig, at path: String) throws {
@@ -109,6 +113,55 @@ public final class ConfigStore {
 
     public func loadWorkspaceConfigOrDefault(at path: String) -> WorkspaceConfig {
         (try? loadWorkspaceConfig(at: path)) ?? WorkspaceConfig()
+    }
+
+    /// What Finder should select for a workspace: the config file itself, or the containing folder
+    /// when that file does not exist, since Finder cannot select a missing file.
+    public static func revealTarget(forWorkspaceAt path: String) -> URL {
+        let folder = URL(fileURLWithPath: path)
+        let configFile = folder.appendingPathComponent(workspaceConfigFileName)
+        return FileManager.default.fileExists(atPath: configFile.path) ? configFile : folder
+    }
+
+    // MARK: - Error reporting
+
+    /// Turns a load failure into something a human can act on. `DecodingError.localizedDescription`
+    /// is always "The data couldn't be read because it isn't in the correct format", which is
+    /// useless for a file the user edits by hand.
+    public static func describeLoadError(_ error: Error) -> String {
+        if let decodingError = error as? DecodingError {
+            return describe(decodingError)
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoSuchFileError {
+            return "No \(workspaceConfigFileName) found in this folder."
+        }
+        return error.localizedDescription
+    }
+
+    private static func describe(_ error: DecodingError) -> String {
+        switch error {
+        case .keyNotFound(let key, let context):
+            return "\(location(context.codingPath))missing field '\(key.stringValue)'."
+        case .typeMismatch(let type, let context):
+            return "\(location(context.codingPath))field '\(fieldName(context.codingPath))' should be \(type)."
+        case .valueNotFound(let type, let context):
+            return "\(location(context.codingPath))field '\(fieldName(context.codingPath))' is null but must be \(type)."
+        case .dataCorrupted(let context):
+            return "\(location(context.codingPath))\(context.debugDescription)"
+        @unknown default:
+            return error.localizedDescription
+        }
+    }
+
+    /// "Entry #2: " when the failure sits inside the forwards array, empty otherwise.
+    private static func location(_ codingPath: [CodingKey]) -> String {
+        guard let index = codingPath.compactMap(\.intValue).first else { return "" }
+        return "Entry #\(index + 1): "
+    }
+
+    private static func fieldName(_ codingPath: [CodingKey]) -> String {
+        codingPath.last(where: { $0.intValue == nil })?.stringValue ?? "?"
     }
 
     // MARK: - Load all workspaces
