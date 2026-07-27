@@ -4,6 +4,11 @@ public protocol ProcessRunnerFactory {
     func makeRunner(for forward: PortForward) -> ProcessRunning
 }
 
+public enum RefreshResult: Equatable {
+    case success(added: Int, removed: Int, updated: Int)
+    case failure(String)
+}
+
 public struct DefaultProcessRunnerFactory: ProcessRunnerFactory {
     public init() {}
     public func makeRunner(for forward: PortForward) -> ProcessRunning {
@@ -88,6 +93,68 @@ public final class ForwardManager: ObservableObject {
         }
         checkInitialPortStates()
         saveAppConfig()
+    }
+
+    /// Re-reads a workspace's `.portforwards.json` and reconciles it into the live model.
+    ///
+    /// Read-only: the file is never written back. The operation is atomic — every failure path
+    /// returns before anything is mutated, so a broken file can never leave the app worse off than
+    /// before the refresh.
+    @discardableResult
+    public func refreshWorkspace(_ workspace: Workspace) -> RefreshResult {
+        guard let idx = workspaces.firstIndex(where: { $0.path == workspace.path }) else {
+            return .failure("This workspace is no longer tracked.")
+        }
+
+        let incoming: [PortForward]
+        do {
+            // Deliberately the throwing variant: `loadWorkspaceConfigOrDefault` would turn a corrupt
+            // file into an empty list and silently wipe every forward in the workspace.
+            incoming = try configStore.loadWorkspaceConfig(at: workspace.path).forwards
+        } catch {
+            return .failure(ConfigStore.describeLoadError(error))
+        }
+
+        var seen = Set<UUID>()
+        if let duplicate = incoming.first(where: { !seen.insert($0.id).inserted }) {
+            return .failure("Duplicate id \(duplicate.id.uuidString) on '\(duplicate.name)'.")
+        }
+
+        let existing = workspaces[idx].forwards
+        let existingByID = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let incomingIDs = Set(incoming.map(\.id))
+
+        var added = 0
+        var removed = 0
+        var updated = 0
+
+        for forward in existing where !incomingIDs.contains(forward.id) {
+            disconnect(forward)
+            states.removeValue(forKey: forward.id)
+            removed += 1
+        }
+
+        for forward in incoming {
+            guard let previous = existingByID[forward.id] else {
+                states[forward.id] = .idle
+                added += 1
+                continue
+            }
+            guard previous != forward else { continue }
+            updated += 1
+            // The live process still serves the old target; stop it rather than let the health
+            // check discover the mismatch later and report it as a dropped connection.
+            if runners[forward.id] != nil && !previous.hasSameConnectionTarget(as: forward) {
+                disconnect(forward)
+            }
+        }
+
+        workspaces[idx].forwards = incoming
+        // Only the new arrivals: probing everything would race with the disconnects above and show
+        // a just-stopped forward as ready while its port lingers.
+        checkPortStates(for: incoming.filter { existingByID[$0.id] == nil })
+
+        return .success(added: added, removed: removed, updated: updated)
     }
 
     public func removeWorkspace(_ workspace: Workspace) {
@@ -327,8 +394,12 @@ public final class ForwardManager: ObservableObject {
     // MARK: - Health checks
 
     private func checkInitialPortStates() {
+        checkPortStates(for: allForwards)
+    }
+
+    private func checkPortStates(for forwards: [PortForward]) {
         var seenPorts = Set<Int>()
-        for fwd in allForwards.sorted(by: { $0.sortOrder < $1.sortOrder }) {
+        for fwd in forwards.sorted(by: { $0.sortOrder < $1.sortOrder }) {
             if seenPorts.contains(fwd.localPort) { continue }
             if PortChecker.isPortOpen(fwd.localPort) {
                 states[fwd.id] = .ready
