@@ -74,6 +74,9 @@ Add new forwards by browsing namespaces and services directly from your cluster 
 - **Health monitoring** polls ports every 10 seconds to detect dropped connections and external changes
 - **Process death detection** updates the UI immediately when a kubectl process exits unexpectedly
 - **Auto-reconnect (opt-in, off by default)** — when enabled in Settings, a forward that drops after being connected is retried automatically (bounded retries, waits for re-authentication)
+- **Refresh workspace** — reload a workspace's `.portforwards.json` from disk after editing it by hand, without restarting the app. Live connections survive the refresh; entries removed from the file are stopped
+- **Hand-writable config** — `id`, `enabled` and `sortOrder` are optional in `.portforwards.json`; a five-field entry is enough. Decode errors name the offending entry and field
+- **Reveal in Finder** — click a workspace path in Settings to open its `.portforwards.json` in Finder
 
 ## Requirements
 

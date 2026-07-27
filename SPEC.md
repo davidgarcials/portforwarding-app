@@ -37,6 +37,20 @@ Managing multiple `kubectl port-forward` connections manually is tedious: each r
 - **Stop:** `Process.terminate()` (SIGTERM)
 - **Auto-reconnect (opt-in, default off):** when enabled via the Settings toggle, a forward that drops *after* becoming ready (process death or health-check port loss) is retried automatically — up to 5 attempts, 3s apart — instead of going straight to `.failed`. Each attempt reuses the normal connect path, so it waits for re-authentication (credentials/SSO) when needed and does not consume a retry while waiting. Drop notifications are silenced during retries; if all attempts fail the forward goes to `.failed` and notifies. A manual disconnect (or toggling the setting off) cancels an in-flight reconnect. The flag persists in `config.json` as `autoReconnect`.
 
+### Workspace Refresh
+- **Manual, per-workspace, read-only:** a refresh button in each Settings workspace header re-reads that
+  workspace's `.portforwards.json` and reconciles it into the live model. The file is never written back.
+- **Reconciliation by `id`:** unchanged entries keep their state and running process; new entries enter as
+  `.idle`; entries missing from the file are disconnected so no `kubectl` process is orphaned. An entry whose
+  connection target (`service`/`namespace`/`localPort`/`remotePort`) changed while live is disconnected, rather
+  than left for the health check to report as a dropped connection.
+- **Atomic:** every failure path returns before mutating anything, so a corrupt file cannot wipe the list. The
+  refresh reads through the throwing `loadWorkspaceConfig`, never `loadWorkspaceConfigOrDefault`.
+- **Hand-written entries:** `id`, `enabled` and `sortOrder` are optional. A missing `id` is derived from
+  `SHA256(workspacePath | name | service | namespace | localPort | remotePort)` rather than randomised, so
+  repeated refreshes are a true no-op instead of reading an untouched forward as a delete plus an insert.
+  Duplicate ids are rejected. Decode errors are reported as `Entry #N: missing field 'x'`.
+
 ### Startup & Health
 - **Startup detection:** TCP probe on configured local ports to detect already-running forwards
 - **Health monitoring:** polls ports every 10 seconds, updates state if connections drop or appear externally
@@ -64,6 +78,8 @@ struct AppConfig: Codable {
 
 struct WorkspaceConfig: Codable {
     var forwards: [PortForward]
+    // Decoded tolerantly: `id`, `enabled` and `sortOrder` may be omitted by hand-written entries.
+    // A missing `id` is derived from the entry's content, scoped by workspace path.
 }
 
 struct Workspace: Identifiable, Hashable {
