@@ -1100,6 +1100,280 @@ await testAsync("releasesURL points to the GitHub releases page") {
     assertEqual(absolute, "https://github.com/owner/name/releases")
 }
 
+// MARK: - Hand-Edited Workspace JSON Tests
+
+print("\n=== Hand-Edited Workspace JSON Tests ===")
+
+// A forward written by hand: only the five fields that have no sane default.
+let minimalEntryJSON = """
+{"forwards":[{"name":"pf-api","service":"api","namespace":"default","localPort":59501,"remotePort":80}]}
+"""
+
+func writeWorkspaceJSON(_ json: String, to dir: URL) throws {
+    try json.write(
+        to: dir.appendingPathComponent(ConfigStore.workspaceConfigFileName),
+        atomically: true,
+        encoding: .utf8
+    )
+}
+
+func loadForwards(_ json: String, in dir: URL) throws -> [PortForward] {
+    try writeWorkspaceJSON(json, to: dir)
+    let store = ConfigStore(directory: try makeTempDir())
+    return try store.loadWorkspaceConfig(at: dir.path).forwards
+}
+
+test("Entry without an id still decodes") {
+    let forwards = try loadForwards(minimalEntryJSON, in: try makeTempDir())
+    assertEqual(forwards.count, 1)
+    assertEqual(forwards[0].name, "pf-api")
+}
+
+test("Derived id is stable across reloads of identical content") {
+    let dir = try makeTempDir()
+    let first = try loadForwards(minimalEntryJSON, in: dir)
+    let second = try loadForwards(minimalEntryJSON, in: dir)
+    assertEqual(first[0].id, second[0].id, "same content must derive the same id")
+}
+
+test("Derived id is scoped to the workspace path") {
+    let a = try loadForwards(minimalEntryJSON, in: try makeTempDir())
+    let b = try loadForwards(minimalEntryJSON, in: try makeTempDir())
+    assert(a[0].id != b[0].id, "identical entries in different workspaces must not collide")
+}
+
+test("Derived id changes when the entry content changes") {
+    let dir = try makeTempDir()
+    let before = try loadForwards(minimalEntryJSON, in: dir)
+    let after = try loadForwards(
+        minimalEntryJSON.replacingOccurrences(of: "59501", with: "59502"),
+        in: dir
+    )
+    assert(before[0].id != after[0].id, "a different local port must derive a different id")
+}
+
+test("Hand-written entry defaults enabled and sortOrder") {
+    let forwards = try loadForwards(minimalEntryJSON, in: try makeTempDir())
+    assert(forwards[0].enabled, "missing enabled should default to true")
+    assertEqual(forwards[0].sortOrder, 0)
+}
+
+test("Explicit id is used verbatim") {
+    let json = """
+    {"forwards":[{"id":"66097789-0059-41AC-B9CA-6880C237E089","name":"pf","service":"s",\
+    "namespace":"n","localPort":59503,"remotePort":80}]}
+    """
+    let forwards = try loadForwards(json, in: try makeTempDir())
+    assertEqual(forwards[0].id.uuidString, "66097789-0059-41AC-B9CA-6880C237E089")
+}
+
+test("Missing required field reports the field and the entry number") {
+    let json = """
+    {"forwards":[\
+    {"name":"a","service":"s","namespace":"n","localPort":59504,"remotePort":80},\
+    {"name":"b","namespace":"n","localPort":59505,"remotePort":80}]}
+    """
+    let dir = try makeTempDir()
+    try writeWorkspaceJSON(json, to: dir)
+    let store = ConfigStore(directory: try makeTempDir())
+    do {
+        _ = try store.loadWorkspaceConfig(at: dir.path)
+        assert(false, "decoding an entry without 'service' should throw")
+    } catch {
+        let message = ConfigStore.describeLoadError(error)
+        assert(message.contains("service"), "message should name the missing field, got: \(message)")
+        assert(message.contains("#2"), "message should name the offending entry, got: \(message)")
+    }
+}
+
+// MARK: - Reveal In Finder Tests
+
+print("\n=== Reveal In Finder Tests ===")
+
+test("Reveal target is the config file when it exists") {
+    let dir = try makeTempDir()
+    try writeWorkspaceJSON(minimalEntryJSON, to: dir)
+    let target = ConfigStore.revealTarget(forWorkspaceAt: dir.path)
+    assertEqual(target.lastPathComponent, ConfigStore.workspaceConfigFileName)
+}
+
+test("Reveal target falls back to the folder when the config file is missing") {
+    let dir = try makeTempDir()
+    let target = ConfigStore.revealTarget(forWorkspaceAt: dir.path)
+    assertEqual(target.path, dir.path, "Finder cannot select a file that does not exist")
+}
+
+// MARK: - Refresh Workspace Tests
+
+print("\n=== Refresh Workspace Tests ===")
+
+func makeManagerWithWorkspace(
+    _ json: String,
+    factory: MockRunnerFactory
+) async throws -> (ForwardManager, URL) {
+    let wsDir = try makeTempDir()
+    try writeWorkspaceJSON(json, to: wsDir)
+    let manager = await ForwardManager(
+        configStore: ConfigStore(directory: try makeTempDir()),
+        runnerFactory: factory,
+        notifier: nil,
+        healthCheckInterval: 999
+    )
+    await MainActor.run { manager.addWorkspace(path: wsDir.path) }
+    return (manager, wsDir)
+}
+
+func refresh(_ manager: ForwardManager) async -> RefreshResult {
+    await MainActor.run { manager.refreshWorkspace(manager.workspaces[0]) }
+}
+
+let twoEntriesJSON = """
+{"forwards":[\
+{"name":"pf-api","service":"api","namespace":"default","localPort":59501,"remotePort":80},\
+{"name":"pf-db","service":"db","namespace":"default","localPort":59506,"remotePort":5432}]}
+"""
+
+await testAsync("Refresh picks up a forward added to the file") {
+    let (manager, wsDir) = try await makeManagerWithWorkspace(minimalEntryJSON, factory: MockRunnerFactory())
+    try writeWorkspaceJSON(twoEntriesJSON, to: wsDir)
+
+    let result = await refresh(manager)
+    assertEqual(result, .success(added: 1, removed: 0, updated: 0))
+
+    let (count, state) = await MainActor.run {
+        (manager.allForwards.count, manager.states[manager.allForwards[1].id])
+    }
+    assertEqual(count, 2)
+    assertEqual(state, .idle, "a newly discovered forward starts idle")
+}
+
+await testAsync("Refresh drops and stops a forward removed from the file") {
+    let factory = MockRunnerFactory()
+    let (manager, wsDir) = try await makeManagerWithWorkspace(twoEntriesJSON, factory: factory)
+    let removed = await MainActor.run { manager.allForwards[1] }
+    await manager.connect(removed)
+    let runner = factory.lastRunner
+
+    try writeWorkspaceJSON(minimalEntryJSON, to: wsDir)
+    let result = await refresh(manager)
+    assertEqual(result, .success(added: 0, removed: 1, updated: 0))
+
+    assert(runner?.stopped == true, "the removed forward's process must be stopped, not orphaned")
+    let state = await MainActor.run { manager.states[removed.id] }
+    assertNil(state, "the removed forward must leave no state behind")
+}
+
+await testAsync("Refresh keeps an unchanged connected forward alive") {
+    let factory = MockRunnerFactory()
+    let (manager, _) = try await makeManagerWithWorkspace(minimalEntryJSON, factory: factory)
+    let fwd = await MainActor.run { manager.allForwards[0] }
+    await manager.connect(fwd)
+    let runner = factory.lastRunner
+    let countAfterConnect = factory.madeCount
+
+    let result = await refresh(manager)
+    assertEqual(result, .success(added: 0, removed: 0, updated: 0))
+
+    let state = await MainActor.run { manager.states[fwd.id] }
+    assertEqual(state, .ready, "an unchanged forward must stay connected across a refresh")
+    assertEqual(factory.madeCount, countAfterConnect, "refresh must not restart a live forward")
+    assert(runner?.stopped == false, "refresh must not stop a live forward")
+}
+
+await testAsync("Repeated refreshes of an id-less entry do not churn its identity") {
+    let factory = MockRunnerFactory()
+    let (manager, _) = try await makeManagerWithWorkspace(minimalEntryJSON, factory: factory)
+    let fwd = await MainActor.run { manager.allForwards[0] }
+    await manager.connect(fwd)
+
+    _ = await refresh(manager)
+    let result = await refresh(manager)
+    assertEqual(result, .success(added: 0, removed: 0, updated: 0))
+
+    let (id, state) = await MainActor.run { (manager.allForwards[0].id, manager.states[fwd.id]) }
+    assertEqual(id, fwd.id, "a stable derived id must survive repeated refreshes")
+    assertEqual(state, .ready, "repeated refreshes must not disconnect an id-less forward")
+}
+
+await testAsync("Refresh disconnects a live forward whose target changed") {
+    let factory = MockRunnerFactory()
+    let (manager, wsDir) = try await makeManagerWithWorkspace(minimalEntryJSON, factory: factory)
+    let fwd = await MainActor.run { manager.allForwards[0] }
+    await manager.connect(fwd)
+    let runner = factory.lastRunner
+
+    // Same id (explicit), different local port: the running process now serves a stale port.
+    let movedJSON = """
+    {"forwards":[{"id":"\(fwd.id.uuidString)","name":"pf-api","service":"api",\
+    "namespace":"default","localPort":59507,"remotePort":80}]}
+    """
+    try writeWorkspaceJSON(movedJSON, to: wsDir)
+    let result = await refresh(manager)
+    assertEqual(result, .success(added: 0, removed: 0, updated: 1))
+
+    assert(runner?.stopped == true, "a retargeted forward must not keep forwarding the old port")
+    let state = await MainActor.run { manager.states[fwd.id] }
+    assertEqual(state, .stopped)
+}
+
+await testAsync("Refresh of a corrupt file changes nothing") {
+    let factory = MockRunnerFactory()
+    let (manager, wsDir) = try await makeManagerWithWorkspace(minimalEntryJSON, factory: factory)
+    let fwd = await MainActor.run { manager.allForwards[0] }
+    await manager.connect(fwd)
+
+    try writeWorkspaceJSON("{ this is not json", to: wsDir)
+    let result = await refresh(manager)
+
+    if case .success = result { assert(false, "a corrupt file must not report success") }
+    let (count, state) = await MainActor.run { (manager.allForwards.count, manager.states[fwd.id]) }
+    assertEqual(count, 1, "a corrupt file must not wipe the forward list")
+    assertEqual(state, .ready, "a corrupt file must not disturb live connections")
+}
+
+await testAsync("Refresh of a deleted file reports failure without wiping forwards") {
+    let (manager, wsDir) = try await makeManagerWithWorkspace(minimalEntryJSON, factory: MockRunnerFactory())
+    try FileManager.default.removeItem(
+        at: wsDir.appendingPathComponent(ConfigStore.workspaceConfigFileName)
+    )
+
+    let result = await refresh(manager)
+    if case .success = result { assert(false, "a missing file must not report success") }
+    let count = await MainActor.run { manager.allForwards.count }
+    assertEqual(count, 1, "a deleted file must not drop the configured forwards")
+}
+
+await testAsync("Refresh rejects duplicate ids without mutating") {
+    let (manager, wsDir) = try await makeManagerWithWorkspace(minimalEntryJSON, factory: MockRunnerFactory())
+    let duplicateJSON = """
+    {"forwards":[\
+    {"id":"66097789-0059-41AC-B9CA-6880C237E089","name":"a","service":"s","namespace":"n","localPort":59508,"remotePort":80},\
+    {"id":"66097789-0059-41AC-B9CA-6880C237E089","name":"b","service":"s","namespace":"n","localPort":59509,"remotePort":80}]}
+    """
+    try writeWorkspaceJSON(duplicateJSON, to: wsDir)
+
+    let result = await refresh(manager)
+    if case .success = result { assert(false, "duplicate ids must be rejected") }
+    let count = await MainActor.run { manager.allForwards.count }
+    assertEqual(count, 1, "a rejected refresh must leave the model untouched")
+}
+
+await testAsync("Refresh of an emptied file removes and stops everything") {
+    let factory = MockRunnerFactory()
+    let (manager, wsDir) = try await makeManagerWithWorkspace(minimalEntryJSON, factory: factory)
+    let fwd = await MainActor.run { manager.allForwards[0] }
+    await manager.connect(fwd)
+    let runner = factory.lastRunner
+
+    try writeWorkspaceJSON(#"{"forwards":[]}"#, to: wsDir)
+    let result = await refresh(manager)
+    assertEqual(result, .success(added: 0, removed: 1, updated: 0))
+
+    assert(runner?.stopped == true, "emptying the file must stop running forwards")
+    let count = await MainActor.run { manager.allForwards.count }
+    assertEqual(count, 0)
+}
+
 // MARK: - Results
 
 print("\n=== Results ===")
