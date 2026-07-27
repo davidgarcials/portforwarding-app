@@ -1,0 +1,24 @@
+Sources/Domain/PortForward.swift
+  s_1a0428a8b4d64c::t_7b18172648f154 2-7
+  s_1a0428a8b4d64c::t_845fcee8eecf43 39-105
+Sources/Domain/ConfigStore.swift
+  s_1a0428a8b4d64c::t_5b524e0f69408d 100-104
+  s_1a0428a8b4d64c::t_8fad223e2c8a6c 118-125
+  s_1a0428a8b4d64c::t_4338ae7bac64da 126-166
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "140781d7550896b7579ad0670feabbba2f35a343",
+  "prompts": {},
+  "sessions": {
+    "s_1a0428a8b4d64c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fefb3af3-d40c-4533-bb3b-d45c8be9a7f8",
+        "model": "claude-opus-5"
+      },
+      "human_author": "david.garcia <david.garcia@lansweeper.com>"
+    }
+  }
+}
