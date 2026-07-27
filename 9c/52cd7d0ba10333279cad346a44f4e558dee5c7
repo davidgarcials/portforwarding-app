@@ -1,0 +1,25 @@
+Sources/App/SettingsView.swift
+  s_1a0428a8b4d64c::t_4ee72c5b00b432 133-137
+  s_1a0428a8b4d64c::t_31bcbf2df79b04 9,49,220,227,230,234,244
+  s_1a0428a8b4d64c::t_255772d4505587 186-204
+  s_1a0428a8b4d64c::t_2bb035f8b472d3 106-117
+  s_1a0428a8b4d64c::t_0b28c449b661fc 180-185
+  s_1a0428a8b4d64c::t_cb41861a7c9ab6 138
+  s_1a0428a8b4d64c::t_672d126e11c948 205
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "9c52cd7d0ba10333279cad346a44f4e558dee5c7",
+  "prompts": {},
+  "sessions": {
+    "s_1a0428a8b4d64c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fefb3af3-d40c-4533-bb3b-d45c8be9a7f8",
+        "model": "claude-opus-5"
+      },
+      "human_author": "david.garcia <david.garcia@lansweeper.com>"
+    }
+  }
+}
