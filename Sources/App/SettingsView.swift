@@ -6,7 +6,7 @@ struct SettingsView: View {
     @ObservedObject var updateChecker: UpdateChecker
     @State private var addingToWorkspace: Workspace?
     @State private var editingForward: PortForward?
-    @State private var importAlert: ImportAlert?
+    @State private var resultAlert: MessageAlert?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -46,7 +46,7 @@ struct SettingsView: View {
                 }
             }
         }
-        .alert(item: $importAlert) { alert in
+        .alert(item: $resultAlert) { alert in
             Alert(title: Text(alert.title), message: Text(alert.message))
         }
     }
@@ -103,11 +103,18 @@ struct SettingsView: View {
             Image(systemName: "folder")
             Text(workspace.name)
                 .font(.headline)
-            Text(workspace.path)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            Button(action: { revealInFinder(workspace) }) {
+                Text(workspace.path)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .buttonStyle(.plain)
+            .help("Reveal \(ConfigStore.workspaceConfigFileName) in Finder")
+            .onHover { hovering in
+                if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+            }
             Spacer()
             Button(action: {
                 addingToWorkspace = workspace
@@ -122,6 +129,12 @@ struct SettingsView: View {
             }
             .buttonStyle(.borderless)
             .help("Import forwards from .portforwards.json")
+
+            Button(action: { refreshWorkspace(workspace) }) {
+                Image(systemName: "arrow.clockwise")
+            }
+            .buttonStyle(.borderless)
+            .help("Reload .portforwards.json from disk")
 
             workspaceConnectButton(workspace)
 
@@ -164,6 +177,32 @@ struct SettingsView: View {
         }
     }
 
+    private func revealInFinder(_ workspace: Workspace) {
+        NSWorkspace.shared.activateFileViewerSelecting(
+            [ConfigStore.revealTarget(forWorkspaceAt: workspace.path)]
+        )
+    }
+
+    private func refreshWorkspace(_ workspace: Workspace) {
+        switch manager.refreshWorkspace(workspace) {
+        case .failure(let reason):
+            resultAlert = MessageAlert(title: "Refresh Failed", message: reason)
+        case .success(let added, let removed, let updated):
+            resultAlert = MessageAlert(
+                title: "Workspace Refreshed",
+                message: Self.changeSummary(added: added, removed: removed, updated: updated)
+            )
+        }
+    }
+
+    private static func changeSummary(added: Int, removed: Int, updated: Int) -> String {
+        var parts: [String] = []
+        if added > 0 { parts.append("\(added) added") }
+        if removed > 0 { parts.append("\(removed) removed") }
+        if updated > 0 { parts.append("\(updated) updated") }
+        return parts.isEmpty ? "Already up to date." : parts.joined(separator: ", ") + "."
+    }
+
     private func importForwards(to workspace: Workspace) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
@@ -178,21 +217,21 @@ struct SettingsView: View {
             let config = try JSONDecoder().decode(WorkspaceConfig.self, from: data)
 
             if config.forwards.isEmpty {
-                importAlert = ImportAlert(title: "Nothing to Import",
+                resultAlert = MessageAlert(title: "Nothing to Import",
                                           message: "The selected file contains no forwards.")
                 return
             }
 
             let count = manager.importForwards(config.forwards, to: workspace)
             if count == 0 {
-                importAlert = ImportAlert(title: "No New Forwards",
+                resultAlert = MessageAlert(title: "No New Forwards",
                                           message: "All forwards in the file already exist in this workspace (duplicate local ports).")
             } else {
-                importAlert = ImportAlert(title: "Import Successful",
+                resultAlert = MessageAlert(title: "Import Successful",
                                           message: "Imported \(count) forward\(count == 1 ? "" : "s") into \(workspace.name).")
             }
         } catch {
-            importAlert = ImportAlert(title: "Import Failed",
+            resultAlert = MessageAlert(title: "Import Failed",
                                       message: "Could not read the file: \(error.localizedDescription)")
         }
     }
@@ -202,7 +241,7 @@ struct SettingsView: View {
     }
 }
 
-struct ImportAlert: Identifiable {
+struct MessageAlert: Identifiable {
     let id = UUID()
     let title: String
     let message: String
